@@ -1,9 +1,22 @@
 """模块服务基类：共享查询、登记、动作和统计骨架。跨模块副作用在事务提交后执行。"""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.store import store
+
+
+def _period_key(value: Any) -> str:
+    text = str(value or "").strip()
+    direct = text[:7]
+    if len(direct) == 7 and direct[4] == "-" and direct[:4].isdigit() and direct[5:].isdigit():
+        return direct
+    match = re.search(r"(\d{4})\s*[-/年.]?\s*(\d{1,2})", text)
+    if not match:
+        return text
+    year, month = int(match.group(1)), int(match.group(2))
+    return f"{year:04d}-{month:02d}" if 1 <= month <= 12 else text
 
 
 class BaseModuleService:
@@ -26,11 +39,31 @@ class BaseModuleService:
             rows = [r for r in rows if keyword.casefold() in str(r.get(f, "")).casefold()]
         if status:
             rows = [r for r in rows if r.get("status") == status]
+        filters = filters or {}
+        if self.MODULE == "settlement":
+            # 结算按“承运商 + 结算月份”定位，2026-10 与 2026-10-01 视为同一账期。
+            # 旧数据的“负责人”列存的是承运商，新核账的账单同时写“实际承运商/承运商”，
+            # 查询时三种叫法都认。
+            period = filters.get("结算周期")
+            if period:
+                rows = [
+                    r for r in rows
+                    if _period_key(r.get("结算周期")) == _period_key(period)
+                ]
+            carrier = filters.get("负责人") or filters.get("承运商") or filters.get("实际承运商")
+            if carrier:
+                rows = [
+                    r for r in rows
+                    if str(r.get("实际承运商") or r.get("承运商") or r.get("负责人") or "") == carrier
+                ]
         total = len(rows)
         return rows[(page - 1) * size: (page - 1) * size + size], total
 
     def get_entry(self, entry_id):
         return store.find(self.MODULE, entry_id)
+
+    def _decorate(self, entry):
+        return entry
 
     def create_entry(self, values):
         with store.edit(self.MODULE):
@@ -87,13 +120,18 @@ class BaseModuleService:
         err = self._pre_action_check(entry, action)
         if err:
             return None, err
+        if self.MODULE == "settlement":
+            entry = self._sync_target(entry, target)
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
-        return entry, f"{self.ENTITY}已{action}"
+        return self._decorate(entry), f"{self.ENTITY}已{action}"
 
     def _pre_action_check(self, entry, action):
         return None
+
+    def _sync_target(self, entry, target):
+        return entry
 
     def _cross_module_side_effect(self, entry, action):
         """子类可重写：动作完成后的跨模块副作用（在事务提交后执行）。"""

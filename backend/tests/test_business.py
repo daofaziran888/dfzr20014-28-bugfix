@@ -210,22 +210,30 @@ class TestServicesRealDB(unittest.TestCase):
 
     def test_settlement_compute(self):
         from app.services.contract_ship import ContractShipService
+        from app.services.dispatch import DispatchService
         from app.services.waybill import WaybillService
         from app.services.settlement import SettlementService
         ct_e, _ = ContractShipService().create_entry({
             "承运商": "快马", "合同期限": "2026-01至2026-12", "运费单价": "6000"
         })
         ContractShipService().run_action(ct_e["id"], "签订合同")
+        dispatch, _ = DispatchService().create_entry({
+            "承运商": "快马", "分配运单": "1", "车辆编号": "沪A00001",
+            "发车时间": "2026-12-01 08:00",
+        })
+        DispatchService().run_action(dispatch["id"], "下发调度")
         wb_svc = WaybillService()
         for i in range(5):
             wb, _ = wb_svc.create_entry({
-                "调度单号": f"D-{i}", "实际装车时间": "2026-12-01 09:00",
+                "调度单号": str(dispatch["id"]), "实际装车时间": "2026-12-01 09:00",
                 "预计到达": "2026-12-05 18:00",
             })
             wb_svc.run_action(wb["id"], "核发运单")
         result = SettlementService().compute_settlement("快马", "2026-12")
         self.assertIsNotNone(result)
-        self.assertIn("36000", str(result["运费总额"]))
+        # 只应计入快马 2026-12 的 5 票，不能把种子数据里快捷货运 10 月的运单串进来。
+        self.assertEqual(result["运单数量"], 5)
+        self.assertIn("30000", str(result["运费总额"]))
 
     def test_rating_composite(self):
         from app.services.rating import RatingService
@@ -435,6 +443,7 @@ class TestServicesRealDB(unittest.TestCase):
 
     def test_settlement_calculation(self):
         from app.services.contract_ship import ContractShipService
+        from app.services.dispatch import DispatchService
         from app.services.waybill import WaybillService
         from app.services.settlement import SettlementService
 
@@ -442,16 +451,23 @@ class TestServicesRealDB(unittest.TestCase):
             "承运商": "快马", "合同期限": "2026全年", "运费单价": "6000"
         })
         ContractShipService().run_action(ct_e["id"], "签订合同")
+        dispatch, _ = DispatchService().create_entry({
+            "承运商": "快马", "分配运单": "1", "车辆编号": "沪A00002",
+            "发车时间": "2026-12-01 08:00",
+        })
+        DispatchService().run_action(dispatch["id"], "下发调度")
         wb_svc = WaybillService()
         for i in range(5):
             wb, _ = wb_svc.create_entry({
-                "调度单号": f"D-{i}", "实际装车时间": "2026-12-01 09:00",
+                "调度单号": str(dispatch["id"]), "实际装车时间": "2026-12-01 09:00",
                 "预计到达": "2026-12-05 18:00",
             })
             wb_svc.run_action(wb["id"], "核发运单")
         result = SettlementService().compute_settlement("快马", "2026-12")
         self.assertIsNotNone(result)
-        self.assertIn("36000", str(result["运费总额"]))
+        # 只应计入快马 2026-12 的 5 票，不能把种子数据里快捷货运 10 月的运单串进来。
+        self.assertEqual(result["运单数量"], 5)
+        self.assertIn("30000", str(result["运费总额"]))
 
     def test_incident_marks_abnormal(self):
         from app.services.waybill import WaybillService
